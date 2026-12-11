@@ -36,6 +36,8 @@ pub struct PatchedMpoOutput {
     pub n_patches: usize,
     /// Largest bond dimension among output patches.
     pub max_patch_bond: usize,
+    /// Per-patch maximum bond dimensions, sorted ascending.
+    pub patch_max_bonds: Vec<usize>,
 }
 
 /// Convert a compatible MPO pair to tensor trains with one shared site index.
@@ -94,23 +96,41 @@ pub fn tensortrain_n_params(tt: &TensorTrain) -> usize {
         .sum()
 }
 
-/// Total stored scalar entries across a patched chain TreeTN.
+/// Number of stored scalar parameters across a patched chain TreeTN, using the
+/// same free-axis convention as [`crate::patched::total_params`].
+///
+/// A node whose site indices are all projected is a pure structure/copy-selector
+/// core and contributes zero parameters. On a partially projected node (such as
+/// an MPO node with one projected physical index and one free physical index),
+/// only the unprojected indices are multiplied so structurally zeroed slices at
+/// the projected axis are not counted.
 pub fn partitioned_treetn_n_params(output: &tree::PartitionedTreeTN<usize>) -> usize {
     output
-        .values()
-        .map(|subdomain| {
+        .iter()
+        .map(|(projector, subdomain)| {
             let network = subdomain.data();
             network
                 .node_names()
                 .into_iter()
-                .filter_map(|node| network.node_index(&node))
-                .filter_map(|node| network.tensor(node))
-                .map(|tensor| {
-                    tensor
-                        .indices()
-                        .iter()
-                        .map(|index| index.dim)
-                        .product::<usize>()
+                .filter_map(|name| {
+                    let site_indices = network.node_site_indices(&name).unwrap_or_default();
+                    if !site_indices.is_empty()
+                        && site_indices
+                            .iter()
+                            .all(|index| projector.is_projected_at(index))
+                    {
+                        return None;
+                    }
+                    let node = network.node_index(&name)?;
+                    let tensor = network.tensor(node)?;
+                    Some(
+                        tensor
+                            .indices()
+                            .iter()
+                            .filter(|index| !projector.is_projected_at(index))
+                            .map(|index| index.dim)
+                            .product::<usize>(),
+                    )
                 })
                 .sum::<usize>()
         })
@@ -332,17 +352,16 @@ impl PatchedMpoPair {
         &self,
         output: tree::PartitionedTreeTN<usize>,
     ) -> anyhow::Result<PatchedMpoOutput> {
-        let max_patch_bond = output
-            .values()
-            .map(|patch| patch.max_bond_dim())
-            .max()
-            .unwrap_or(0);
+        let patch_max_bonds = crate::patched::sorted_patch_max_bonds(&output);
+        let max_patch_bond = patch_max_bonds.last().copied().unwrap_or(0);
+        let n_patches = output.len();
         let train = TensorTrain::from_treetn(output.to_treetn()?)?;
         let mpo = tensortrain_to_mpo(&train, &self.x, &self.z)?;
         Ok(PatchedMpoOutput {
             mpo,
-            n_patches: output.len(),
+            n_patches,
             max_patch_bond,
+            patch_max_bonds,
         })
     }
 

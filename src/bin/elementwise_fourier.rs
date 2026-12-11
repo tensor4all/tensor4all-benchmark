@@ -11,6 +11,10 @@ use t4a_bench::harness::time_median;
 use t4a_bench::record::{write_record, RunRecord, SCHEMA_VERSION};
 use tensor4all_simplett::AbstractTensorTrain;
 
+const CASE: &str = "elementwise_fourier";
+const MEASURED_ARMS: [&str; 4] = ["naive", "zipup", "fit", "aci"];
+const DEFAULT_ARMS: &str = "naive,zipup,fit,aci";
+
 fn env_or<T: std::str::FromStr>(key: &str, default: T) -> T {
     std::env::var(key)
         .ok()
@@ -41,10 +45,17 @@ fn main() -> anyhow::Result<()> {
     let warmups: usize = env_or("BENCH_WARMUPS", 1);
     let seed: u64 = env_or("BENCH_SEED", 0);
     let algos: Vec<String> = std::env::var("BENCH_ALGOS")
-        .unwrap_or_else(|_| "naive,zipup,fit,aci".into())
+        .unwrap_or_else(|_| DEFAULT_ARMS.into())
         .split(',')
         .map(|s| s.trim().to_string())
         .collect();
+    for algo in &algos {
+        anyhow::ensure!(
+            MEASURED_ARMS.contains(&algo.as_str()),
+            "unknown algorithm {algo:?}; case 1 arms are {}",
+            MEASURED_ARMS.join(", ")
+        );
+    }
     let out_dir =
         PathBuf::from(std::env::var("OUT_DIR").unwrap_or_else(|_| "result/dev/raw".into()));
 
@@ -110,7 +121,7 @@ fn main() -> anyhow::Result<()> {
             };
             let rec = RunRecord {
                 schema_version: SCHEMA_VERSION,
-                case: "elementwise_fourier".into(),
+                case: CASE.into(),
                 algorithm: algo_name.clone(),
                 params: serde_json::json!({
                     "k_max": k, "r": r, "max_bond": max_bond,

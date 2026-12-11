@@ -20,6 +20,10 @@ jobs:
       - run: cargo fmt --all -- --check
       - name: Check the generated result index
         run: python3 scripts/gen_index.py --check
+      - name: Check report rendering and binary/report arm agreement
+        run: |
+          python3 scripts/report.py --check result/*/*
+          python3 -m unittest discover -s scripts -v
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --release --locked
       - name: smoke Fourier elementwise

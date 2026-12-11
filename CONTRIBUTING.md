@@ -12,9 +12,8 @@ This file only records what is specific to `tensor4all-benchmark`:
 
 - **MSRV**: none is declared — no `rust-version` in `Cargo.toml`. CI pins `stable`, so there is no MSRV claim and no
   `msrv` job.
-- **Feature combinations CI builds**: one. The manifest declares `default = []` and the marker feature
-  `patched-partitionedtt = []`, which keeps paused code in the tree and does not build; every step exercises the
-  default set, with `--locked` against the committed `Cargo.lock`. After the test run, four smoke invocations exercise
+- **Feature combinations CI builds**: one. The manifest declares no optional Cargo features; every step exercises the
+  default build with `--locked` against the committed `Cargo.lock`. After the test run, four smoke invocations exercise
   the binaries themselves (`elementwise_fourier`, `elementwise_gauss2d_patched`, `mpo_mpo_aniso_patched`, `vertex_bse`)
   with small `BENCH_*` settings and `OUT_DIR=/tmp/smoke/raw`, and one Julia cross-check reads the HDF5 that the MPO
   smoke step exported.

@@ -1,12 +1,6 @@
 //! Case 3: global and patched fit contraction of interpolative Gaussian MPOs.
 //!
-//! The patched arm is paused at the pinned tensor4all-rs revision: it shares the
-//! patch machinery the paused case-2 arms use, and its input patches are built
-//! by `PatchedMpoPair`. It stays behind the `patched-partitionedtt` feature, which
-//! is not buildable here, and the port is tracked in
-//! https://github.com/tensor4all/tensor4all-benchmark/issues/11. The global arm
-//! still records the chain TreeTN patch preparation of its inputs, which is
-//! untimed and builds at the pin.
+//! The patched arm runs on `tensor4all-partitionedtreetn` (chain TreeTN).
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -21,29 +15,16 @@ use t4a_bench::gaussian_input::{
 };
 use t4a_bench::harness::time_median;
 use t4a_bench::mpo_contract::sampled_relative_l2_vs_aniso_grid;
-#[cfg(feature = "patched-partitionedtt")]
-use t4a_bench::patched_mpo::partitioned_treetn_n_params;
-use t4a_bench::patched_mpo::{tensortrain_n_params, PatchedMpoPair};
+use t4a_bench::patched_mpo::{partitioned_treetn_n_params, tensortrain_n_params, PatchedMpoPair};
 use t4a_bench::record::{write_record, RunRecord, SCHEMA_VERSION};
 
 const CASE: &str = "gaussian_mpo_contraction";
+const PATCHED_BACKEND: &str = "tensor4all-partitionedtreetn";
 const GLOBAL_MAX_BOND: usize = 4096;
 const ERROR_SAMPLES: usize = 256;
 const ERROR_SANITY: f64 = 1e-4;
-/// Arms this pin can build and measure.
-const MEASURED_ARMS: [&str; 1] = ["global_fit"];
-/// Arms that are paused, see [`PATCHED_ARMS_PAUSED`].
-const PAUSED_ARMS: [&str; 1] = ["patched_fit"];
-
-#[cfg(feature = "patched-partitionedtt")]
+const MEASURED_ARMS: [&str; 2] = ["global_fit", "patched_fit"];
 const DEFAULT_ARMS: &str = "global_fit,patched_fit";
-#[cfg(not(feature = "patched-partitionedtt"))]
-const DEFAULT_ARMS: &str = "global_fit";
-
-/// Why the patched arm cannot run at the pinned tensor4all-rs revision.
-const PATCHED_ARMS_PAUSED: &str = "the patched arms are paused: tensor4all-rs#1005 removed \
-     tensor4all-partitionedtt, so they are not built at this pin. The port is tracked in \
-     https://github.com/tensor4all/tensor4all-benchmark/issues/11";
 
 fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name)
@@ -113,7 +94,7 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Read `BENCH_ARMS` and refuse arms that this pin cannot build.
+/// Read `BENCH_ARMS` and validate every requested arm.
 fn select_arms() -> anyhow::Result<Vec<String>> {
     let requested = std::env::var("BENCH_ARMS").unwrap_or_else(|_| DEFAULT_ARMS.into());
     let arms: Vec<String> = requested
@@ -121,19 +102,11 @@ fn select_arms() -> anyhow::Result<Vec<String>> {
         .map(|value| value.trim().to_string())
         .collect();
     for arm in &arms {
-        if PAUSED_ARMS.contains(&arm.as_str()) {
-            anyhow::ensure!(
-                cfg!(feature = "patched-partitionedtt"),
-                "arm {arm:?} is not available: {PATCHED_ARMS_PAUSED}"
-            );
-        } else {
-            anyhow::ensure!(
-                MEASURED_ARMS.contains(&arm.as_str()),
-                "unknown arm {arm:?}; case 3 measured arms are {} and the paused arms are {}",
-                MEASURED_ARMS.join(", "),
-                PAUSED_ARMS.join(", ")
-            );
-        }
+        anyhow::ensure!(
+            MEASURED_ARMS.contains(&arm.as_str()),
+            "unknown arm {arm:?}; case 3 arms are {}",
+            MEASURED_ARMS.join(", ")
+        );
     }
     Ok(arms)
 }
@@ -207,7 +180,6 @@ fn run_point(
     );
 
     // Timing of the global arm, the reference of the patched speedup column.
-    #[cfg_attr(not(feature = "patched-partitionedtt"), allow(unused_variables))]
     let global_fit_secs = if arms.iter().any(|arm| arm == "global_fit") {
         let (global_result, global_timing) = time_median(warmups, runs, || {
             prepared.contract_fit_global(INPUT_L2_RTOL, GLOBAL_MAX_BOND)
@@ -260,7 +232,6 @@ fn run_point(
         None
     };
 
-    #[cfg(feature = "patched-partitionedtt")]
     if arms.iter().any(|arm| arm == "patched_fit") {
         let (patched_result, patched_timing) = time_median(warmups, runs, || {
             prepared.contract_fit_treetn_partitioned(INPUT_L2_RTOL, PATCH_CAP)
@@ -343,6 +314,7 @@ fn common_params(
         "interpolation_tolerance": config.interpolation_tolerance,
         "addition_tolerance": config.addition_tolerance,
         "input_l2_rtol": INPUT_L2_RTOL, "patch_cap": PATCH_CAP,
+        "patched_backend": PATCHED_BACKEND,
         "raw_left_chi": input.raw_left_chi, "raw_right_chi": input.raw_right_chi,
         "left_chi": input.left.rank(), "right_chi": input.right.rank(),
         "raw_left_params": input.raw_left_params, "raw_right_params": input.raw_right_params,

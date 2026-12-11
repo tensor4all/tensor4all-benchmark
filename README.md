@@ -21,26 +21,15 @@ has the layout.
 | Case | Input and operation | Arms | Scaling axis |
 | --- | --- | --- | --- |
 | `elementwise_fourier` | Elementwise product of two random one-dimensional Fourier QTTs | naive, zip-up, fit, ACI | measured input χ |
-| `gaussian_elementwise` | Elementwise product of randomly rotated anisotropic Gaussian QTTs | global fit, global ACI (patched fit and patched ACI paused) | compressed input χ |
-| `gaussian_mpo_contraction` | MPO-MPO contraction of the same Gaussian input family | global fit (patched fit paused) | compressed input χ |
+| `gaussian_elementwise` | Elementwise product of randomly rotated anisotropic Gaussian QTTs | global fit, patched fit, global ACI, patched ACI | compressed input χ |
+| `gaussian_mpo_contraction` | MPO-MPO contraction of the same Gaussian input family | global fit, patched fit | compressed input χ |
 | `vertex_bse_contraction` | Bethe-Salpeter contraction of impurity-model vertices (fixed inputs, downloaded) | zip-up, fit, fit from a capped start | input tolerance |
 
 There is no independent `R` sweep. `R` is the smallest value that gives at least eight grid cells across the fixed minor-axis standard deviation. Gaussian count `N` and `R` are construction metadata, not analysis axes.
 
-## Paused patched arms
+## Patched representation
 
-The patched arms of cases 2 and 3 are paused. `tensor4all-rs#1005` removed
-`tensor4all-partitionedtt`, which they are built on, so at the pinned revision
-they are excluded from the build and from measurement. The code stays in the
-tree behind the `patched-partitionedtt` Cargo feature, which does not build at
-this pin. Porting the arms to `tensor4all-partitionedtreetn` is tracked as
-tensor4all-benchmark#11.
-
-`BENCH_ARMS` selects the arms of a Gaussian runner, and asking for a paused arm
-fails with a message pointing at that issue. Records written since the pause
-carry no patched rows, and `scripts/report.py` leaves the columns that only a
-patched row fills blank. Sweeps recorded before the pause keep their patched
-rows.
+The patched arms of cases 2 and 3 run on `tensor4all-partitionedtreetn` (chain TreeTN), replacing the retired `tensor4all-partitionedtt` (chain TT) removed in `tensor4all-rs#1005`. Because the underlying patched representation changed from chain TT to chain TreeTN, records carry `"patched_backend": "tensor4all-partitionedtreetn"` and `scripts/report.py` records the backend in `report.md` so sweeps before and after the port are not compared as the same arm.
 
 ## Gaussian input
 
@@ -69,11 +58,11 @@ The patch cap is fixed at 128 and has no runtime setting. Gaussian fit arms use 
 Case 2 compares:
 
 - global fit
-- patched fit (paused)
+- patched fit
 - global ACI with scale-relative residual
-- patched ACI with patch-local absolute residual followed by global L2 budgeting (paused)
+- patched ACI with patch-local absolute residual followed by global L2 budgeting
 
-Case 3 compares global TreeTN fit with patched chain-TreeTN fit (paused). Its reference is the finite left-endpoint quantics grid contraction, evaluated analytically with endpoint corrections.
+Case 3 compares global TreeTN fit with patched chain-TreeTN fit. Its reference is the finite left-endpoint quantics grid contraction, evaluated analytically with endpoint corrections.
 
 Input construction, cache I/O, global input compression, format conversion, patch preparation, output conversion, and accuracy evaluation are outside timed regions.
 
@@ -133,7 +122,7 @@ Gaussian knobs shared by Cases 2 and 3:
 | Variable | Default | Meaning |
 | --- | ---: | --- |
 | `BENCH_NS` | `2,8,32,128` | Gaussian counts used to produce measured χ points |
-| `BENCH_ARMS` | `global_fit,global_aci` (case 2), `global_fit` (case 3) | arms to run; a paused arm fails with the pointer to tensor4all-benchmark#11 |
+| `BENCH_ARMS` | `global_fit,global_aci,patched_fit,patched_aci` (case 2), `global_fit,patched_fit` (case 3) | arms to run |
 | `BENCH_SEED` | `0` | deterministic instance seed |
 | `BENCH_RUNS` | `1` | timed repetitions |
 | `BENCH_WARMUPS` | `0` | untimed repetitions |

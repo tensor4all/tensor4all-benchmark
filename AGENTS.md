@@ -9,7 +9,7 @@ Read `README.md` before changing case definitions, timing boundaries, input gene
 
 The repository has exactly four benchmark cases: Fourier elementwise, Gaussian elementwise global versus patched, Gaussian MPO-MPO contraction global versus patched, and the vertex Bethe-Salpeter contraction. Do not add another case when an arm or metric in one of these cases answers the question.
 
-The patched arms of the two Gaussian cases are paused: `tensor4all-rs#1005` removed `tensor4all-partitionedtt`, so at the pinned revision they are excluded from the build and from measurement, and only the Fourier case and the global arms of cases 2 and 3 are measured. Porting them to `tensor4all-partitionedtreetn` is tracked as tensor4all-benchmark#11. Do not report patched numbers at a revision that does not build them.
+The patched arms of the two Gaussian cases run on `tensor4all-partitionedtreetn` (chain TreeTN), replacing the retired `tensor4all-partitionedtt` (chain TT) removed in `tensor4all-rs#1005`. Do not compare patched rows before and after that port as the same arm.
 
 Gaussian inputs use independent two-dimensional interpolative decomposition per term, deterministic balanced pairwise add-and-compress, final relative-L2/SVD tolerance `1e-6`, and fixed patch cap 128. Do not add TCI generation, whole-mixture interpolation, isotropic controls, independent `R` sweeps, or a runtime patch-cap knob without an explicit design change.
 

@@ -1,15 +1,11 @@
 //! Case 2: global and patched elementwise products of interpolative Gaussian QTTs.
 //!
-//! The patched arms are paused at the pinned tensor4all-rs revision: they are
-//! built on `tensor4all-partitionedtt`, which tensor4all-rs#1005 removed. They
-//! stay behind the `patched-partitionedtt` feature, which is not buildable here,
-//! and the port is tracked in
-//! https://github.com/tensor4all/tensor4all-benchmark/issues/11.
+//! The patched arms run on `tensor4all-partitionedtreetn` (chain TreeTN).
 
 use std::path::{Path, PathBuf};
-#[cfg(feature = "patched-partitionedtt")]
 use std::time::Instant;
 
+use tensor4all_partitionedtreetn::{PartitionedTreeTN, PatchSplitStrategy};
 use tensor4all_simplett::AbstractTensorTrain;
 
 use t4a_bench::elementwise::{
@@ -20,40 +16,23 @@ use t4a_bench::gaussian_input::{
     GaussianInputPair, INPUT_L2_RTOL, PATCH_CAP,
 };
 use t4a_bench::harness::{time_median, Timing};
-use t4a_bench::record::{write_record, RunRecord, SCHEMA_VERSION};
-
-#[cfg(feature = "patched-partitionedtt")]
 use t4a_bench::patched::{
     fused_site_indices, max_patch_bond, patched_elementwise, patched_input_from_global,
     sampled_relative_l2_patched, total_params, NormPatchedInputOptions, PatchedEngine,
     PatchedProductOptions,
 };
-#[cfg(feature = "patched-partitionedtt")]
-use tensor4all_partitionedtt::{PartitionedTT, PatchSplitStrategy};
+use t4a_bench::record::{write_record, RunRecord, SCHEMA_VERSION};
 
 const CASE: &str = "gaussian_elementwise";
+const PATCHED_BACKEND: &str = "tensor4all-partitionedtreetn";
 const GLOBAL_MAX_BOND: usize = 4096;
 const ERROR_SAMPLES: usize = 256;
 const ERROR_SANITY: f64 = 1e-4;
-/// Arms this pin can build and measure.
-const MEASURED_ARMS: [&str; 2] = ["global_fit", "global_aci"];
-/// Arms that are paused, see [`PATCHED_ARMS_PAUSED`].
-const PAUSED_ARMS: [&str; 2] = ["patched_fit", "patched_aci"];
-
-#[cfg(feature = "patched-partitionedtt")]
+const MEASURED_ARMS: [&str; 4] = ["global_fit", "global_aci", "patched_fit", "patched_aci"];
 const DEFAULT_ARMS: &str = "global_fit,global_aci,patched_fit,patched_aci";
-#[cfg(not(feature = "patched-partitionedtt"))]
-const DEFAULT_ARMS: &str = "global_fit,global_aci";
-
-/// Why the patched arms cannot run at the pinned tensor4all-rs revision.
-const PATCHED_ARMS_PAUSED: &str = "the patched arms are paused: tensor4all-rs#1005 removed \
-     tensor4all-partitionedtt, so they are not built at this pin. The port is tracked in \
-     https://github.com/tensor4all/tensor4all-benchmark/issues/11";
 
 /// Untimed patch preparation numbers recorded with every row: input patch count,
 /// largest input patch bond, input patch parameters and build wall time.
-///
-/// `None` while the patched arms are paused, because nothing is patched then.
 type PatchSummary = (usize, usize, usize, f64);
 
 fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
@@ -96,7 +75,7 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Read `BENCH_ARMS` and refuse arms that this pin cannot build.
+/// Read `BENCH_ARMS` and validate every requested arm.
 fn select_arms() -> anyhow::Result<Vec<String>> {
     let requested = std::env::var("BENCH_ARMS").unwrap_or_else(|_| DEFAULT_ARMS.into());
     let arms: Vec<String> = requested
@@ -104,19 +83,11 @@ fn select_arms() -> anyhow::Result<Vec<String>> {
         .map(|value| value.trim().to_string())
         .collect();
     for arm in &arms {
-        if PAUSED_ARMS.contains(&arm.as_str()) {
-            anyhow::ensure!(
-                cfg!(feature = "patched-partitionedtt"),
-                "arm {arm:?} is not available: {PATCHED_ARMS_PAUSED}"
-            );
-        } else {
-            anyhow::ensure!(
-                MEASURED_ARMS.contains(&arm.as_str()),
-                "unknown arm {arm:?}; case 2 measured arms are {} and the paused arms are {}",
-                MEASURED_ARMS.join(", "),
-                PAUSED_ARMS.join(", ")
-            );
-        }
+        anyhow::ensure!(
+            MEASURED_ARMS.contains(&arm.as_str()),
+            "unknown arm {arm:?}; case 2 arms are {}",
+            MEASURED_ARMS.join(", ")
+        );
     }
     Ok(arms)
 }
@@ -155,16 +126,11 @@ fn run_point(
     let input_chi = input.left.rank().max(input.right.rank());
     let input_params = tensortrain_n_params(&input.left) + tensortrain_n_params(&input.right);
 
-    // Patch preparation is untimed, and only exists while the patched arms are built.
-    #[cfg(feature = "patched-partitionedtt")]
+    // Patch preparation is untimed.
     let patches = prepare_patches(&input)?;
-    #[cfg(feature = "patched-partitionedtt")]
-    let patch = Some(patches.summary);
-    #[cfg(not(feature = "patched-partitionedtt"))]
-    let patch: Option<PatchSummary> = None;
+    let patch = patches.summary;
 
     // Timings of the global arms, the reference of the patched speedup column.
-    #[cfg_attr(not(feature = "patched-partitionedtt"), allow(unused_variables))]
     let global_fit_secs = if arms.iter().any(|arm| arm == "global_fit") {
         let (global_fit_result, global_fit_timing) = time_median(warmups, runs, || {
             elementwise_product(
@@ -211,7 +177,6 @@ fn run_point(
         None
     };
 
-    #[cfg_attr(not(feature = "patched-partitionedtt"), allow(unused_variables))]
     let global_aci_secs = if arms.iter().any(|arm| arm == "global_aci") {
         let (global_aci_result, global_aci_timing) = time_median(warmups, runs, || {
             elementwise_product(
@@ -258,7 +223,6 @@ fn run_point(
         None
     };
 
-    #[cfg(feature = "patched-partitionedtt")]
     if arms.iter().any(|arm| arm == "patched_fit") {
         let (patched_fit_result, patched_fit_timing) = time_median(warmups, runs, || {
             patched_elementwise(
@@ -308,7 +272,6 @@ fn run_point(
         )?;
     }
 
-    #[cfg(feature = "patched-partitionedtt")]
     if arms.iter().any(|arm| arm == "patched_aci") {
         let (patched_aci_result, patched_aci_timing) = time_median(warmups, runs, || {
             patched_elementwise(
@@ -361,16 +324,14 @@ fn run_point(
 }
 
 /// The two patched input representations and their preparation numbers.
-#[cfg(feature = "patched-partitionedtt")]
 struct PreparedPatches {
     sites: Vec<tensor4all_core::DynIndex>,
-    left: PartitionedTT,
-    right: PartitionedTT,
+    left: PartitionedTreeTN<usize>,
+    right: PartitionedTreeTN<usize>,
     summary: PatchSummary,
 }
 
 /// Build the patched inputs from the global trains, outside any timed region.
-#[cfg(feature = "patched-partitionedtt")]
 fn prepare_patches(input: &GaussianInputPair) -> anyhow::Result<PreparedPatches> {
     let sites = fused_site_indices(input.r);
     let patch_start = Instant::now();
@@ -399,23 +360,29 @@ fn common_params(
     input: &GaussianInputPair,
     config: &GaussianInputConfig,
     input_params: usize,
-    patch: Option<PatchSummary>,
+    patch: PatchSummary,
     left_input_error: f64,
     right_input_error: f64,
     internal_tolerance: f64,
     tolerance_metric: &str,
 ) -> serde_json::Value {
-    let mut params = serde_json::json!({
+    let (patch_count, input_max_patch, patch_params, patch_secs) = patch;
+    serde_json::json!({
         "n_gauss": config.n, "r": input.r, "box_l": input.box_l,
         "sigma_minor": config.sigma_minor, "rho_max": config.rho_max,
         "spacing": config.spacing, "polynomial_degree": config.polynomial_degree,
         "interpolation_tolerance": config.interpolation_tolerance,
         "addition_tolerance": config.addition_tolerance,
         "input_l2_rtol": INPUT_L2_RTOL, "patch_cap": PATCH_CAP,
+        "patched_backend": PATCHED_BACKEND,
         "raw_left_chi": input.raw_left_chi, "raw_right_chi": input.raw_right_chi,
         "left_chi": input.left.rank(), "right_chi": input.right.rank(),
         "raw_left_params": input.raw_left_params, "raw_right_params": input.raw_right_params,
         "input_params": input_params,
+        "input_patch_count": patch_count,
+        "input_max_patch_chi": input_max_patch,
+        "input_patch_params": patch_params,
+        "patch_build_secs": patch_secs,
         "cache_key": input.cache_key, "cache_hit": input.cache_hit,
         "cache_load_secs": input.cache_load.as_secs_f64(),
         "input_build_secs": input.build.as_secs_f64(),
@@ -426,15 +393,7 @@ fn common_params(
         "internal_tolerance": internal_tolerance,
         "internal_tolerance_metric": tolerance_metric,
         "external_error_metric": "sampled_relative_l2"
-    });
-    // Absent, not zero, while nothing is patched: the patched arms are paused.
-    if let Some((patch_count, input_max_patch, patch_params, patch_secs)) = patch {
-        params["input_patch_count"] = serde_json::json!(patch_count);
-        params["input_max_patch_chi"] = serde_json::json!(input_max_patch);
-        params["input_patch_params"] = serde_json::json!(patch_params);
-        params["patch_build_secs"] = serde_json::json!(patch_secs);
-    }
-    params
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -445,7 +404,7 @@ fn write_global_record(
     config: &GaussianInputConfig,
     input_chi: usize,
     input_params: usize,
-    patch: Option<PatchSummary>,
+    patch: PatchSummary,
     left_input_error: f64,
     right_input_error: f64,
     internal_tolerance: f64,
@@ -491,7 +450,6 @@ fn write_global_record(
     )
 }
 
-#[cfg(feature = "patched-partitionedtt")]
 #[allow(clippy::too_many_arguments)]
 fn write_patched_record(
     out_dir: &Path,
@@ -500,12 +458,12 @@ fn write_patched_record(
     config: &GaussianInputConfig,
     input_chi: usize,
     input_params: usize,
-    patch: Option<PatchSummary>,
+    patch: PatchSummary,
     left_input_error: f64,
     right_input_error: f64,
     internal_tolerance: f64,
     tolerance_metric: &str,
-    output: &PartitionedTT,
+    output: &PartitionedTreeTN<usize>,
     error: f64,
     timing: &Timing,
     global_time: Option<f64>,
@@ -525,6 +483,9 @@ fn write_patched_record(
     if let Some(global_time) = global_time {
         params["speedup_vs_global"] = serde_json::json!(global_time / timing.median_secs);
     }
+    let mut output_bond_dims: Vec<usize> =
+        output.values().map(|patch| patch.max_bond_dim()).collect();
+    output_bond_dims.sort_unstable();
     write_record(
         out_dir,
         &format!("{CASE}-{arm}-chi{input_chi}"),
@@ -540,7 +501,7 @@ fn write_patched_record(
             max_error: error,
             input_max_bond_dim: input_chi,
             output_max_bond_dim: max_patch_bond(output),
-            output_bond_dims: output.values().map(|patch| patch.max_bond_dim()).collect(),
+            output_bond_dims,
             n_params: Some(total_params(output, sites)?),
             n_patches: Some(output.len()),
             max_patch_bond: Some(max_patch_bond(output)),

@@ -6,23 +6,11 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-# Arms each case measures at the pinned tensor4all-rs revision. The patched arms
-# are paused: tensor4all-rs#1005 removed tensor4all-partitionedtt, which they are
-# built on, and the port is tracked in
-# https://github.com/tensor4all/tensor4all-benchmark/issues/11. A sweep recorded
-# before the pause still carries them, so PAUSED arms are accepted but not
-# required.
 MEASURED = {
     "elementwise_fourier": {"naive", "zipup", "fit", "aci"},
-    "gaussian_elementwise": {"global_fit", "global_aci"},
-    "gaussian_mpo_contraction": {"global_fit"},
+    "gaussian_elementwise": {"global_fit", "global_aci", "patched_fit", "patched_aci"},
+    "gaussian_mpo_contraction": {"global_fit", "patched_fit"},
     "vertex_bse_contraction": {"zipup", "fit", "fit_capped"},
-}
-PAUSED = {
-    "elementwise_fourier": set(),
-    "gaussian_elementwise": {"patched_fit", "patched_aci"},
-    "gaussian_mpo_contraction": {"patched_fit"},
-    "vertex_bse_contraction": set(),
 }
 
 
@@ -47,7 +35,7 @@ def metadata(path: Path) -> dict[str, str]:
 
 
 def input_patch_count(params: dict) -> object:
-    """Input patch count, blank on records written while the patched arms are paused."""
+    """Input patch count, blank on records written while the patched arms were paused."""
     if "input_patch_count" in params:
         return params["input_patch_count"]
     if "left_input_patch_count" in params:
@@ -58,7 +46,7 @@ def input_patch_count(params: dict) -> object:
 
 
 def input_patch_chi(params: dict) -> object:
-    """Largest input patch bond dimension, blank while the patched arms are paused."""
+    """Largest input patch bond dimension, blank while the patched arms were paused."""
     if "input_max_patch_chi" in params:
         return params["input_max_patch_chi"]
     if "left_input_max_patch_chi" in params:
@@ -69,6 +57,27 @@ def input_patch_chi(params: dict) -> object:
     return ""
 
 
+def patched_backend_note(records: list[dict]) -> str:
+    """Describe which patched backend produced the Gaussian records."""
+    backends = {
+        record["params"].get("patched_backend", "tensor4all-partitionedtt")
+        for record in records
+    }
+    assert len(backends) == 1, f"mixed patched backends in one sweep: {sorted(backends)}"
+    backend = next(iter(backends))
+    if backend == "tensor4all-partitionedtreetn":
+        return (
+            "Patched arms use `tensor4all-partitionedtreetn` (chain TreeTN). "
+            "Earlier sweeps recorded on `tensor4all-partitionedtt` (chain TT) "
+            "are not directly comparable as the same arm."
+        )
+    return (
+        f"Patched arms use `{backend}` (legacy chain TT). "
+        "Later sweeps recorded on `tensor4all-partitionedtreetn` (chain TreeTN) "
+        "are not directly comparable as the same arm."
+    )
+
+
 def main(profile: Path) -> None:
     records = [json.loads(path.read_text()) for path in sorted((profile / "raw").glob("*.json"))]
     assert records, f"no JSON records in {profile / 'raw'}"
@@ -77,7 +86,7 @@ def main(profile: Path) -> None:
         assert record["schema_version"] == 1
         assert record["case"] in MEASURED, record["case"]
         case = record["case"]
-        assert record["algorithm"] in MEASURED[case] | PAUSED[case], record["algorithm"]
+        assert record["algorithm"] in MEASURED[case], record["algorithm"]
         grouped[case].append(record)
     assert set(grouped) == set(MEASURED), set(grouped)
     for case, arms in MEASURED.items():
@@ -90,7 +99,8 @@ def main(profile: Path) -> None:
         for key, actual in by_instance.items():
             assert arms <= set(actual), (case, key, actual)
             assert len(actual) == len(set(actual)), (case, key, actual)
-    for record in grouped["gaussian_elementwise"] + grouped["gaussian_mpo_contraction"]:
+    gaussian_records = grouped["gaussian_elementwise"] + grouped["gaussian_mpo_contraction"]
+    for record in gaussian_records:
         params = record["params"]
         assert params["patch_cap"] == 128
         assert params["input_l2_rtol"] == 1e-6
@@ -105,6 +115,8 @@ def main(profile: Path) -> None:
         "The source revision identifies the clean code that was measured. The commit adding these generated records necessarily follows that revision.",
         "",
         "All timings exclude input construction, cache I/O, format conversion, patch preparation, output conversion and accuracy evaluation. Gaussian inputs use independent two-dimensional interpolative decompositions, balanced pairwise addition, final relative-L2/SVD tolerance `1e-6`, and fixed patch cap 128.",
+        "",
+        patched_backend_note(gaussian_records),
         "",
         "## Case 1: Fourier elementwise",
         "",

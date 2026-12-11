@@ -1,21 +1,21 @@
 //! Patched (domain decomposed) elementwise product of quantics tensor trains,
-//! built on `tensor4all-partitionedtt`.
+//! built on `tensor4all-partitionedtreetn` (chain TreeTN).
 //!
 //! The global arms of `elementwise.rs` all pay for one tensor train that has to
 //! resolve the function everywhere at once, so their rank is set by the hardest
 //! region of the domain. The patched arms instead represent each input as a
-//! [`PartitionedTT`]: a set of tensor trains over disjoint subdomains, each one
-//! obtained by fixing quantics digits (one fused site fixed is one quadrant of
-//! the box, the next one a sub-quadrant, and so on). A subdomain that cannot be
-//! represented below a per-patch rank cap is split further, so the rank cap is
-//! honoured everywhere and the price of a hard region is paid in patch count
+//! [`PartitionedTreeTN`]: a set of chain TreeTNs over disjoint subdomains, each
+//! one obtained by fixing quantics digits (one fused site fixed is one quadrant
+//! of the box, the next one a sub-quadrant, and so on). A subdomain that cannot
+//! be represented below a per-patch rank cap is split further, so the rank cap
+//! is honoured everywhere and the price of a hard region is paid in patch count
 //! rather than in global rank.
 //!
 //! The product is then formed patch pair by patch pair. Two patches contribute
 //! only if their projectors are compatible, in which case the product lives on
 //! the intersection of the two subdomains. Both partitions cover the domain
 //! disjointly, so the set of pairwise intersections is again a disjoint cover
-//! and no tensor train addition is ever needed: each output patch comes from
+//! and no tensor network addition is ever needed: each output patch comes from
 //! exactly one input pair.
 //!
 //! Three things about this module are worth stating explicitly, because they are
@@ -23,13 +23,13 @@
 //!
 //! 1. The per-patch product runs on the FREE sites only. The sites fixed by the
 //!    merged projector are sliced out of both inputs first (which is exactly the
-//!    projection, since a projected site carries a one-hot core), the product is
-//!    formed over the remaining sites,
-//!    and the fixed sites are put back afterwards as one-hot cores. This keeps
-//!    the work proportional to the patch volume instead of the box volume, and
-//!    it is what makes the `aci` engine usable at all: on the embedded train the
-//!    product is zero outside a `4^-k` fraction of the index space, so a pivot
-//!    search seeded at random points would see nothing but zeros.
+//!    projection, since a projected site carries a masked core), the product is
+//!    formed over the remaining sites, and the fixed sites are put back
+//!    afterwards as one-hot cores. This keeps the work proportional to the
+//!    patch volume instead of the box volume, and it is what makes the `aci`
+//!    engine usable at all: on the embedded chain the product is zero outside a
+//!    `4^-k` fraction of the index space, so a pivot search seeded at random
+//!    points would see nothing but zeros.
 //! 2. The tolerance handed to the per-patch engine is deliberately tighter than
 //!    the tolerance the result is judged at. The real budgeting is done once, at
 //!    the end, by [`truncate_adaptive`], which distributes `rtol^2 * ||F||^2`
@@ -45,13 +45,14 @@
 //!    or more free sites, which is every patch of a realistic instance.
 
 use tensor4all_core::{DynIndex, IdxTensor};
-use tensor4all_partitionedtt::{
-    add_with_patching, truncate_adaptive, PartitionedTT, PatchSplitStrategy, PatchingOptions,
-    Projector, SubDomainTT, TensorTrain as ItTensorTrain,
+use tensor4all_partitionedtreetn::{
+    add_with_patching, truncate_adaptive, BudgetAllocation, PartitionedTreeTN, PatchSplitStrategy,
+    PatchingOptions, Projector, SubDomainTreeTN,
 };
 use tensor4all_simplett::{
     tensor3_from_data, AbstractTensorTrain, SimpleTensorTrain as SimpleTT, Tensor3Ops,
 };
+use tensor4all_treetn::TreeTN;
 
 use crate::elementwise::{elementwise_product, AciTolerance, ElementwiseAlgo};
 use crate::gaussian::{grid_coord, Field2D};
@@ -109,13 +110,13 @@ pub struct NormPatchedInputOptions {
 
 /// Build the patched representation of an already-built global train.
 ///
-/// This is `partitionedtt::add_with_patching` on the single subdomain that is the
-/// whole domain: it truncates against volume-proportional budgets, splits every
-/// subdomain still above `max_bond_dim` at an index chosen by the strategy, and
-/// repeats until the cap holds everywhere, then truncates once more. Nothing here
-/// evaluates the function, so the accuracy of the result is the accuracy of the
-/// train it was handed, and the cost of the construction is the cost of that
-/// train plus the splitting.
+/// This is `partitionedtreetn::add_with_patching` on the single subdomain that
+/// is the whole domain: it truncates against volume-proportional budgets,
+/// splits every subdomain still above `max_bond_dim` at an index chosen by the
+/// strategy, and repeats until the cap holds everywhere, then truncates once
+/// more. Nothing here evaluates the function, so the accuracy of the result is
+/// the accuracy of the train it was handed, and the cost of the construction is
+/// the cost of that train plus the splitting.
 ///
 /// `patch_order` is the site list, most significant fused digit first, so a
 /// `Sequential` strategy splits coarse to fine and a patch is then a contiguous
@@ -126,35 +127,51 @@ pub fn patched_input_from_global(
     tt: &SimpleTT<f64>,
     sites: &[DynIndex],
     options: NormPatchedInputOptions,
-) -> anyhow::Result<PartitionedTT> {
-    let bridged = tt_to_patch_train(tt, sites)?;
+) -> anyhow::Result<PartitionedTreeTN<usize>> {
+    anyhow::ensure!(
+        !sites.is_empty(),
+        "patched input requires at least one site"
+    );
+    let bridged = tt_to_patch_treetn(tt, sites)?;
+    let center = sites.len() - 1;
     let patching = PatchingOptions {
-        rtol: options.rtol,
+        // `PatchingOptions::cutoff` is a discarded-weight budget (`rtol^2`).
+        cutoff: options.rtol * options.rtol,
+        allocation: BudgetAllocation::Volume,
         max_bond_dim: Some(options.max_bond_dim),
         patch_order: sites.to_vec(),
         split_strategy: options.strategy,
     };
-    add_with_patching(vec![SubDomainTT::from_tt(bridged)], &patching)
-        .map_err(|e| anyhow::anyhow!("add_with_patching failed: {e}"))
+    add_with_patching(
+        vec![SubDomainTreeTN::from_treetn(bridged)?],
+        &center,
+        &patching,
+    )
+    .map_err(|e| anyhow::anyhow!("add_with_patching failed: {e}"))
 }
 
-/// Bridge a global `simplett` train onto the fused site indices of this module.
+/// Bridge a global `simplett` train onto a chain `TreeTN` over the fused site
+/// indices of this module.
 ///
 /// The patch machinery decides projector compatibility by index identity, so the
-/// bridged train has to carry the very [`DynIndex`] objects the rest of the case
+/// bridged chain has to carry the very [`DynIndex`] objects the rest of the case
 /// uses and not fresh ones of the same dimension. That rules out the generic
 /// `treetn` bridge, which mints its own site indices, so the cores are copied
 /// across directly: a `simplett` core is already column major in
-/// `(left, site, right)`, which is the index order the itensorlike tensor is
-/// built in, and the boundary bonds of dimension one are dropped rather than
-/// carried, exactly as [`embed_free`] does it.
-pub fn tt_to_patch_train(tt: &SimpleTT<f64>, sites: &[DynIndex]) -> anyhow::Result<ItTensorTrain> {
+/// `(left, site, right)`, which is the index order the `IdxTensor` is built in,
+/// and the boundary bonds of dimension one are dropped rather than carried,
+/// exactly as [`embed_free`] does it.
+pub fn tt_to_patch_treetn(
+    tt: &SimpleTT<f64>,
+    sites: &[DynIndex],
+) -> anyhow::Result<TreeTN<IdxTensor, usize>> {
     anyhow::ensure!(
         tt.len() == sites.len(),
         "bridge: the train has {} sites, expected {}",
         tt.len(),
         sites.len()
     );
+    anyhow::ensure!(!sites.is_empty(), "bridge: empty tensor train");
     let edges: Vec<DynIndex> = tt
         .link_dims()
         .into_iter()
@@ -185,8 +202,9 @@ pub fn tt_to_patch_train(tt: &SimpleTT<f64>, sites: &[DynIndex]) -> anyhow::Resu
         order.extend(right.cloned());
         tensors.push(IdxTensor::from_dense(order, core.to_col_major_vec())?);
     }
-    ItTensorTrain::new(tensors)
-        .map_err(|e| anyhow::anyhow!("bridge: the copied train is not a valid tensor train: {e}"))
+    let node_names: Vec<usize> = (0..sites.len()).collect();
+    TreeTN::from_tensors(tensors, node_names)
+        .map_err(|e| anyhow::anyhow!("bridge: the copied chain is not a valid TreeTN: {e}"))
 }
 
 /// Options for the patched product.
@@ -197,8 +215,8 @@ pub struct PatchedProductOptions {
     /// Tolerance handed to the per-patch engine.
     ///
     /// Kept safely below the tolerance the result is judged at, since the real
-    /// budgeting happens once at the end in [`truncate_adaptive`]. For the three
-    /// SVD-based engines this is a singular value threshold relative to the
+    /// budgeting happens once at the end in [`truncate_adaptive`]. For the
+    /// SVD-based engine this is a singular value threshold relative to the
     /// largest singular value of the patch; the `aci` engine runs
     /// [`AciTolerance::Absolute`] because a patch in a near-empty region must not
     /// be held to a tolerance relative to its own magnitude.
@@ -221,11 +239,11 @@ pub struct PatchedProductOptions {
 /// then handed to [`truncate_adaptive`], which computes the output norm and
 /// distributes the global budget over them.
 pub fn patched_elementwise(
-    f: &PartitionedTT,
-    g: &PartitionedTT,
+    f: &PartitionedTreeTN<usize>,
+    g: &PartitionedTreeTN<usize>,
     sites: &[DynIndex],
     options: PatchedProductOptions,
-) -> anyhow::Result<PartitionedTT> {
+) -> anyhow::Result<PartitionedTreeTN<usize>> {
     patched_elementwise_with_stats(f, g, sites, options).map(|(result, _stats)| result)
 }
 
@@ -253,11 +271,15 @@ pub struct PatchedProductStats {
 
 /// [`patched_elementwise`] with the cost breakdown of the two halves.
 pub fn patched_elementwise_with_stats(
-    f: &PartitionedTT,
-    g: &PartitionedTT,
+    f: &PartitionedTreeTN<usize>,
+    g: &PartitionedTreeTN<usize>,
     sites: &[DynIndex],
     options: PatchedProductOptions,
-) -> anyhow::Result<(PartitionedTT, PatchedProductStats)> {
+) -> anyhow::Result<(PartitionedTreeTN<usize>, PatchedProductStats)> {
+    anyhow::ensure!(
+        !sites.is_empty(),
+        "patched elementwise requires at least one site"
+    );
     // BENCH_PATCH_TRACE=1 prints one line per contracted pair and one for the
     // final truncation, for cost-breakdown sessions; it is not part of any record.
     let trace = std::env::var("BENCH_PATCH_TRACE").is_ok();
@@ -296,7 +318,7 @@ pub fn patched_elementwise_with_stats(
                 }
                 _ => anyhow::bail!("restriction of a patch pair disagreed on the free site count"),
             };
-            let tt = embed_free(&product, sites, &merged, &free)?;
+            let tree = embed_free(&product, sites, &merged, &free)?;
             stats.pairs_secs += pair_t0.elapsed().as_secs_f64();
             if trace {
                 eprintln!(
@@ -309,15 +331,26 @@ pub fn patched_elementwise_with_stats(
                     pair_t0.elapsed().as_secs_f64()
                 );
             }
-            patches.push(SubDomainTT::new(tt, merged)?);
+            patches.push(SubDomainTreeTN::new(tree, merged)?);
         }
     }
     stats.n_pairs = patches.len();
     let trunc_t0 = std::time::Instant::now();
-    let partitioned = PartitionedTT::from_subdomains(patches)
+    let partitioned = PartitionedTreeTN::from_subdomains(patches)
         .map_err(|e| anyhow::anyhow!("pairwise patch intersections were not disjoint: {e}"))?;
-    let result = truncate_adaptive(&partitioned, options.rtol, Some(options.max_bond_dim))
-        .map_err(|e| anyhow::anyhow!("truncate_adaptive failed: {e}"))?;
+    let result = if partitioned.is_empty() {
+        partitioned
+    } else {
+        let center = sites.len() - 1;
+        truncate_adaptive(
+            &partitioned,
+            &center,
+            options.rtol * options.rtol,
+            BudgetAllocation::Volume,
+            Some(options.max_bond_dim),
+        )
+        .map_err(|e| anyhow::anyhow!("truncate_adaptive failed: {e}"))?
+    };
     stats.truncate_secs = trunc_t0.elapsed().as_secs_f64();
     if trace {
         eprintln!(
@@ -338,14 +371,14 @@ enum Restricted {
     Train(SimpleTT<f64>),
 }
 
-/// Slice a patch train at the values of `projector` and drop the fixed sites.
+/// Slice a patch chain TreeTN at the values of `projector` and drop the fixed sites.
 ///
 /// This is exactly the projection of the patch onto the merged subdomain: the
 /// value at a fixed site is read off rather than kept as a one-hot core, and the
 /// resulting matrix is absorbed into the next free core, so the returned train
 /// has one core per free site and represents the same function on the subdomain.
 fn restrict_to_free(
-    tt: &ItTensorTrain,
+    tree: &TreeTN<IdxTensor, usize>,
     sites: &[DynIndex],
     projector: &Projector,
     free: &[usize],
@@ -358,7 +391,7 @@ fn restrict_to_free(
     let mut cores: Vec<_> = Vec::with_capacity(free.len());
 
     for (position, site) in sites.iter().enumerate() {
-        let (core, l, s, r) = core_as_col_major(tt, position, site)?;
+        let (core, l, s, r) = core_as_col_major(tree, position, site)?;
         anyhow::ensure!(
             carry_cols == l,
             "restriction: carried bond {carry_cols} does not match the left bond {l} at site \
@@ -408,7 +441,7 @@ fn restrict_to_free(
     }
     anyhow::ensure!(
         carry_cols == 1,
-        "restriction: the trailing bond of the patch train is {carry_cols}, expected 1"
+        "restriction: the trailing bond of the patch chain is {carry_cols}, expected 1"
     );
 
     if cores.is_empty() {
@@ -439,18 +472,28 @@ fn restrict_to_free(
     Ok(Restricted::Train(SimpleTT::new(cores)?))
 }
 
-/// Column-major `(left, site, right)` data of one core of a patch train, with
-/// the boundary bonds reported as dimension 1.
+fn chain_bond(tree: &TreeTN<IdxTensor, usize>, left: usize, right: usize) -> Option<DynIndex> {
+    let edge = tree.edge_between(&left, &right)?;
+    tree.bond_index(edge).cloned()
+}
+
+/// Column-major `(left, site, right)` data of one core of a patch chain TreeTN,
+/// with the boundary bonds reported as dimension 1.
 fn core_as_col_major(
-    tt: &ItTensorTrain,
+    tree: &TreeTN<IdxTensor, usize>,
     position: usize,
     site: &DynIndex,
 ) -> anyhow::Result<(Vec<f64>, usize, usize, usize)> {
-    let tensor = tt
-        .tensor(position)
-        .map_err(|e| anyhow::anyhow!("patch train has no tensor at site {position}: {e}"))?;
-    let left = position.checked_sub(1).and_then(|edge| tt.linkind(edge));
-    let right = tt.linkind(position);
+    let node = tree
+        .node_index(&position)
+        .ok_or_else(|| anyhow::anyhow!("patch tree has no node at site {position}"))?;
+    let tensor = tree
+        .tensor(node)
+        .ok_or_else(|| anyhow::anyhow!("patch tree has no tensor at site {position}"))?;
+    let left = position
+        .checked_sub(1)
+        .and_then(|prev| chain_bond(tree, prev, position));
+    let right = chain_bond(tree, position, position + 1);
     let mut order = Vec::with_capacity(3);
     order.extend(left.clone());
     order.push(site.clone());
@@ -483,20 +526,18 @@ fn identity(n: usize) -> Vec<f64> {
 /// A fixed site between two free sites has to carry the bond across, which is
 /// what a copy selector does: `delta(site, value)` times the identity on the
 /// bond. A fixed site outside the free range sits on a bond of dimension one.
-/// This mirrors what `adaptiveinterpolate` produces for its own patches, so the
-/// output patches have the same shape as the input patches.
 fn embed_free(
     product: &Restricted,
     sites: &[DynIndex],
     projector: &Projector,
     free: &[usize],
-) -> anyhow::Result<ItTensorTrain> {
+) -> anyhow::Result<TreeTN<IdxTensor, usize>> {
     let n = sites.len();
     let (link_dims, cores): (Vec<usize>, Vec<_>) = match product {
         Restricted::Scalar(_) => (Vec::new(), Vec::new()),
         Restricted::Train(tt) => (tt.link_dims(), tt.site_tensors().to_vec()),
     };
-    // Bond dimensions of the embedded train: one per interior edge. An edge with
+    // Bond dimensions of the embedded chain: one per interior edge. An edge with
     // no free site on its left, or with all of them, carries nothing.
     let edges: Vec<DynIndex> = (0..n.saturating_sub(1))
         .map(|edge| {
@@ -536,8 +577,9 @@ fn embed_free(
             tensors.push(one_hot_tensor(left, site, right, value, weight)?);
         }
     }
-    ItTensorTrain::new(tensors)
-        .map_err(|e| anyhow::anyhow!("embedding produced an invalid tensor train: {e}"))
+    let node_names: Vec<usize> = (0..n).collect();
+    TreeTN::from_tensors(tensors, node_names)
+        .map_err(|e| anyhow::anyhow!("embedding produced an invalid TreeTN: {e}"))
 }
 
 fn one_hot_tensor(
@@ -555,12 +597,13 @@ fn one_hot_tensor(
                 left.dim,
                 right.dim
             );
-            Ok(IdxTensor::from_copy_selector(
-                left.clone(),
-                site.clone(),
-                right.clone(),
-                value,
-                scale,
+            let mut data = vec![0.0f64; left.dim * site.dim * right.dim];
+            for i in 0..left.dim {
+                data[i + left.dim * (value + site.dim * i)] = scale;
+            }
+            Ok(IdxTensor::from_dense(
+                vec![left.clone(), site.clone(), right.clone()],
+                data,
             )?)
         }
         _ => {
@@ -584,14 +627,14 @@ fn one_hot_tensor(
     }
 }
 
-/// Evaluate a patched tensor train at one fused quantics multi-index.
+/// Evaluate a patched chain TreeTN at one fused quantics multi-index.
 ///
 /// Exactly one patch can match, since the patches are disjoint and cover the
 /// domain. A point whose patch was dropped by the budgeting evaluates to zero,
 /// which is the honest answer: the representation says the function is below its
 /// budget there.
 pub fn eval_patched(
-    partitioned: &PartitionedTT,
+    partitioned: &PartitionedTreeTN<usize>,
     sites: &[DynIndex],
     fused: &[usize],
 ) -> anyhow::Result<f64> {
@@ -635,30 +678,38 @@ pub fn eval_patched(
 /// Number of stored parameters of a patched representation.
 ///
 /// Only the free sites of a patch are counted. The cores at the fixed sites are
-/// one-hot copy selectors: they are structure, not data, and an implementation
-/// that stored a patch as a train over its free sites would not hold them at
-/// all. Counting them would inflate the patched arms against the global ones.
-pub fn total_params(partitioned: &PartitionedTT, sites: &[DynIndex]) -> anyhow::Result<usize> {
+/// masked copy selectors: they are structure, not data, and an implementation
+/// that stored a patch over its free sites would not hold them at all. Counting
+/// them would inflate the patched arms against the global ones.
+pub fn total_params(
+    partitioned: &PartitionedTreeTN<usize>,
+    sites: &[DynIndex],
+) -> anyhow::Result<usize> {
     let mut total = 0usize;
     for (projector, subdomain) in partitioned.iter() {
-        let tt = subdomain.data();
+        let tree = subdomain.data();
         for (position, site) in sites.iter().enumerate() {
             if projector.is_projected_at(site) {
                 continue;
             }
-            let left = position
-                .checked_sub(1)
-                .and_then(|edge| tt.linkind(edge))
-                .map_or(1, |index| index.dim);
-            let right = tt.linkind(position).map_or(1, |index| index.dim);
-            total += left * site.dim * right;
+            let node = tree
+                .node_index(&position)
+                .ok_or_else(|| anyhow::anyhow!("patch tree has no node at site {position}"))?;
+            let tensor = tree
+                .tensor(node)
+                .ok_or_else(|| anyhow::anyhow!("patch tree has no tensor at site {position}"))?;
+            total += tensor
+                .indices()
+                .iter()
+                .map(|index| index.dim)
+                .product::<usize>();
         }
     }
     Ok(total)
 }
 
 /// Largest bond dimension over all patches.
-pub fn max_patch_bond(partitioned: &PartitionedTT) -> usize {
+pub fn max_patch_bond(partitioned: &PartitionedTreeTN<usize>) -> usize {
     partitioned
         .values()
         .map(|subdomain| subdomain.max_bond_dim())
@@ -669,7 +720,7 @@ pub fn max_patch_bond(partitioned: &PartitionedTT) -> usize {
 /// Sampled maximum relative error of a patched product against the exact product.
 #[allow(clippy::too_many_arguments)]
 pub fn max_rel_error_patched<A: Field2D, B: Field2D>(
-    h: &PartitionedTT,
+    h: &PartitionedTreeTN<usize>,
     sites: &[DynIndex],
     f: &A,
     g: &B,
@@ -699,7 +750,7 @@ pub fn max_rel_error_patched<A: Field2D, B: Field2D>(
 /// Deterministic sampled relative-L2 error of a patched product.
 #[allow(clippy::too_many_arguments)]
 pub fn sampled_relative_l2_patched<A: Field2D, B: Field2D>(
-    output: &PartitionedTT,
+    output: &PartitionedTreeTN<usize>,
     sites: &[DynIndex],
     left: &A,
     right: &B,

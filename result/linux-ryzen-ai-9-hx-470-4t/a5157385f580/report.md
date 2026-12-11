@@ -6,6 +6,8 @@ The source revision identifies the clean code that was measured. The commit addi
 
 All timings exclude input construction, cache I/O, format conversion, patch preparation, output conversion and accuracy evaluation. Gaussian inputs use independent two-dimensional interpolative decompositions, balanced pairwise addition, final relative-L2/SVD tolerance `1e-6`, and fixed patch cap 128.
 
+Patched arms in this sweep predate the `patched_backend` record field (recorded before the port to `tensor4all-partitionedtreetn` chain TreeTN) and are not directly comparable with sweeps recorded on `tensor4all-partitionedtreetn`.
+
 ## Case 1: Fourier elementwise
 
 | input χ | K | arm | time (s) | sampled relative L2 | output χ | parameters | allocations | allocated (MiB) |

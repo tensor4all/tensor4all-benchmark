@@ -23,6 +23,11 @@ fn cached_pair_round_trip_preserves_values_and_rank() {
     .unwrap();
     assert!(!first.cache_hit);
     assert!(second.cache_hit);
+    assert!(
+        first.cache_key.contains(&format!("-rev{TENSOR4ALL_REV}-")),
+        "cache key {} does not embed pinned revision {TENSOR4ALL_REV}",
+        first.cache_key
+    );
     assert_eq!(first.raw_left_chi, second.raw_left_chi);
     assert_eq!(first.raw_right_chi, second.raw_right_chi);
     for point in [vec![0; first.r], (0..first.r).map(|i| i % 4).collect()] {
@@ -49,4 +54,25 @@ fn cached_pair_round_trip_preserves_values_and_rank() {
         );
     }
     std::fs::remove_dir_all(cache_dir).unwrap();
+}
+
+#[test]
+fn cache_key_revision_matches_cargo_toml_pin() {
+    let cargo_toml = include_str!("../../Cargo.toml");
+    let mut pins = Vec::new();
+    for line in cargo_toml.lines() {
+        if line.contains("tensor4all/tensor4all-rs") {
+            let rev = line
+                .split("rev = \"")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .expect("tensor4all-rs pin should have rev = \"...\"");
+            pins.push(rev);
+        }
+    }
+    assert!(!pins.is_empty());
+    assert_eq!(TENSOR4ALL_REV.len(), 40);
+    for pin in pins {
+        assert_eq!(TENSOR4ALL_REV, pin);
+    }
 }

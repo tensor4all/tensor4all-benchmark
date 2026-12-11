@@ -23,6 +23,8 @@ pub struct RunRecord {
     pub max_error: f64,
     pub input_max_bond_dim: usize,
     pub output_max_bond_dim: usize,
+    /// Per-bond link dimensions on global arms; sorted per-patch maximum bond
+    /// dimensions on patched arms.
     pub output_bond_dims: Vec<usize>,
 
     /// Stored parameters of the output, the sum of its core sizes over every

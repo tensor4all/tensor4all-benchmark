@@ -597,13 +597,15 @@ fn one_hot_tensor(
                 left.dim,
                 right.dim
             );
-            let mut data = vec![0.0f64; left.dim * site.dim * right.dim];
-            for i in 0..left.dim {
-                data[i + left.dim * (value + site.dim * i)] = scale;
-            }
-            Ok(IdxTensor::from_dense(
-                vec![left.clone(), site.clone(), right.clone()],
-                data,
+            // Keep the compact structured copy selector (O(bond * site) payload)
+            // instead of materializing a dense bond^2 * site core inside the
+            // timed region.
+            Ok(IdxTensor::from_copy_selector(
+                left.clone(),
+                site.clone(),
+                right.clone(),
+                value,
+                scale,
             )?)
         }
         _ => {
@@ -715,6 +717,16 @@ pub fn max_patch_bond(partitioned: &PartitionedTreeTN<usize>) -> usize {
         .map(|subdomain| subdomain.max_bond_dim())
         .max()
         .unwrap_or(0)
+}
+
+/// Per-patch maximum bond dimensions, sorted ascending.
+pub fn sorted_patch_max_bonds(partitioned: &PartitionedTreeTN<usize>) -> Vec<usize> {
+    let mut bonds: Vec<usize> = partitioned
+        .values()
+        .map(|subdomain| subdomain.max_bond_dim())
+        .collect();
+    bonds.sort_unstable();
+    bonds
 }
 
 /// Sampled maximum relative error of a patched product against the exact product.

@@ -16,6 +16,8 @@ use tensor4all_treetn::{hadamard, partial_contract, PartialContractionSpec, Tree
 type Tree = TreeTN<IdxTensor, usize>;
 
 const CASE: &str = "vertex_bse_contraction";
+const MEASURED_ARMS: [&str; 3] = ["zipup", "fit", "fit_capped"];
+const DEFAULT_ARMS: &str = "zipup,fit,fit_capped";
 const URL: &str =
     "https://github.com/tensor4all/tensor4all-benchmark/releases/download/vertex-bse-inputs-v1";
 const FILES: [(f64, &str); 3] = [
@@ -87,7 +89,18 @@ fn max_bond(tree: &Tree) -> usize {
 
 fn main() -> anyhow::Result<()> {
     let taus = std::env::var("BENCH_VERTEX_TAUS").unwrap_or_else(|_| "1e-4,1e-6".into());
-    let algos = std::env::var("BENCH_ALGOS").unwrap_or_else(|_| "zipup,fit,fit_capped".into());
+    let algos: Vec<String> = std::env::var("BENCH_ALGOS")
+        .unwrap_or_else(|_| DEFAULT_ARMS.into())
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .collect();
+    for algo in &algos {
+        ensure!(
+            MEASURED_ARMS.contains(&algo.as_str()),
+            "unknown arm {algo:?}; case 4 arms are {}",
+            MEASURED_ARMS.join(", ")
+        );
+    }
     let out_dir = PathBuf::from(env_or("OUT_DIR", "result/dev/raw".to_string()));
     let cache = PathBuf::from(env_or("BENCH_INPUT_CACHE_DIR", ".cache/inputs".to_string()));
     let (runs, warmups) = (
@@ -142,7 +155,8 @@ fn main() -> anyhow::Result<()> {
         let policy = SvdTruncationPolicy::new(rtol * rtol / (R - 1) as f64)
             .with_squared_values()
             .with_discarded_tail_sum();
-        for algo in algos.split(',').map(str::trim) {
+        for algo in &algos {
+            let algo = algo.as_str();
             let options = match algo {
                 "zipup" => ContractionOptions::zipup(),
                 "fit" => ContractionOptions::fit()

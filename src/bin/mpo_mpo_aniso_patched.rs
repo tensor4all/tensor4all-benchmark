@@ -280,7 +280,7 @@ fn run_point(
                 max_error: patched_error,
                 input_max_bond_dim: input_chi,
                 output_max_bond_dim: patched_finished.max_patch_bond,
-                output_bond_dims: vec![patched_finished.max_patch_bond],
+                output_bond_dims: patched_finished.patch_max_bonds,
                 n_params: Some(patched_params),
                 n_patches: Some(patched_finished.n_patches),
                 max_patch_bond: Some(patched_finished.max_patch_bond),

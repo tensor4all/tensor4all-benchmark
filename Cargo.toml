@@ -5,15 +5,6 @@ edition = "2021"
 license = "MIT"
 publish = false
 
-[features]
-default = []
-# The patched arms (src/patched.rs, the partitionedtt parts of src/patched_mpo.rs and the
-# patched arms of the two Gaussian runners) are paused: tensor4all-rs#1005 removed
-# tensor4all-partitionedtt, which they are built on. The feature is a marker that keeps
-# that code in the tree; nothing is measured behind it and it does not build at this pin.
-# The port is tracked in https://github.com/tensor4all/tensor4all-benchmark/issues/11.
-patched-partitionedtt = []
-
 [dependencies]
 tensor4all-simplett = { git = "https://github.com/tensor4all/tensor4all-rs", rev = "c5f06db600aa5c8c1c40f4bf95b6e9476e552d9d", package = "tensor4all-simplett" }
 tensor4all-aci = { git = "https://github.com/tensor4all/tensor4all-rs", rev = "c5f06db600aa5c8c1c40f4bf95b6e9476e552d9d", package = "tensor4all-aci" }

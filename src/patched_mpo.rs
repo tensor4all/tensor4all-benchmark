@@ -1,17 +1,8 @@
-//! Patched MPO-MPO contraction on the legacy TT and chain TreeTN wrappers.
-//!
-//! The legacy `tensor4all-partitionedtt` halves are paused together with the
-//! rest of the patched arms: tensor4all-rs#1005 removed that crate. They stay
-//! behind the `patched-partitionedtt` feature (not buildable at the pinned
-//! revision) and the port is tracked in
-//! https://github.com/tensor4all/tensor4all-benchmark/issues/11. The chain
-//! TreeTN and global halves build at the pin.
+//! Patched MPO-MPO contraction on `tensor4all-partitionedtreetn` (chain TreeTN).
 
 use tensor4all_core::{DynIndex, SvdTruncationPolicy};
 use tensor4all_itensorlike::{ContractOptions, TensorTrain, TruncateOptions};
 use tensor4all_partitionedtreetn as tree;
-#[cfg(feature = "patched-partitionedtt")]
-use tensor4all_partitionedtt as tt;
 use tensor4all_simplett::mpo::MPO;
 use tensor4all_treetn::contraction::ContractionOptions as TreeContractOptions;
 
@@ -24,23 +15,14 @@ fn itensor_cutoff_policy(rtol: f64) -> SvdTruncationPolicy {
         .with_discarded_tail_sum()
 }
 
-/// Prepared copies of one MPO pair for a fair TT versus chain TreeTN comparison.
+/// Prepared copies of one MPO pair for global versus patched chain TreeTN contraction.
 pub struct PatchedMpoPair {
     x: Vec<DynIndex>,
     z: Vec<DynIndex>,
     global_left: TensorTrain,
     global_right: TensorTrain,
-    /// Legacy `partitionedtt` input patches, paused at this pin.
-    #[cfg(feature = "patched-partitionedtt")]
-    tt_left: tt::PartitionedTT,
-    /// Legacy `partitionedtt` input patches, paused at this pin.
-    #[cfg(feature = "patched-partitionedtt")]
-    tt_right: tt::PartitionedTT,
     tree_left: tree::PartitionedTreeTN<usize>,
     tree_right: tree::PartitionedTreeTN<usize>,
-    /// Legacy `partitionedtt` output options, paused at this pin.
-    #[cfg(feature = "patched-partitionedtt")]
-    tt_options: tt::PatchingOptions,
     tree_options: tree::PatchingOptions,
     center: usize,
     input_max_bond: usize,
@@ -136,7 +118,7 @@ pub fn partitioned_treetn_n_params(output: &tree::PartitionedTreeTN<usize>) -> u
 }
 
 impl PatchedMpoPair {
-    /// Build both patched representations from exactly the same MPO cores and indices.
+    /// Build global and patched chain TreeTN representations from the same MPO cores and indices.
     pub fn new(
         left: &MPO<f64>,
         right: &MPO<f64>,
@@ -212,48 +194,17 @@ impl PatchedMpoPair {
         let right_order = y.iter().chain(&z).cloned().collect::<Vec<_>>();
         let global_left = left_train.clone();
         let global_right = right_train.clone();
-        // Legacy `partitionedtt` input patches, paused at this pin.
-        #[cfg(feature = "patched-partitionedtt")]
-        let (tt_left, tt_right, tt_options) = {
-            let tt_input_options = tt::PatchingOptions {
-                rtol: input_rtol,
-                max_bond_dim: Some(patch_max_bond),
-                patch_order: left_order.clone(),
-                split_strategy: tt::PatchSplitStrategy::Sequential,
-            };
-            let tt_right_input_options = tt::PatchingOptions {
-                patch_order: right_order.clone(),
-                ..tt_input_options.clone()
-            };
-            let tt_left = tt::add_with_patching(
-                vec![tt::SubDomainTT::from_tt(left_train.clone())],
-                &tt_input_options,
-            )?;
-            let tt_right = tt::add_with_patching(
-                vec![tt::SubDomainTT::from_tt(right_train.clone())],
-                &tt_right_input_options,
-            )?;
-            let tt_options = tt::PatchingOptions {
-                rtol: contract_rtol,
-                max_bond_dim: Some(patch_max_bond),
-                patch_order: left_order.clone(),
-                split_strategy: tt::PatchSplitStrategy::Sequential,
-            };
-            (tt_left, tt_right, tt_options)
-        };
         let tree_input_options = tree::PatchingOptions {
             // `tree::PatchingOptions` takes a discarded-weight cutoff; `rtol`
-            // was the same budget as `rtol^2`.
+            // is the same budget as `rtol^2`.
             cutoff: input_rtol * input_rtol,
-            // The volume-proportional budget is what the recorded chain TreeTN
-            // arm used before `BudgetAllocation` became a field.
             allocation: tree::BudgetAllocation::Volume,
             max_bond_dim: Some(patch_max_bond),
             patch_order: left_order.clone(),
             split_strategy: tree::PatchSplitStrategy::Sequential,
         };
         let tree_right_input_options = tree::PatchingOptions {
-            patch_order: right_order.clone(),
+            patch_order: right_order,
             ..tree_input_options.clone()
         };
         let tree_options = tree::PatchingOptions {
@@ -278,24 +229,13 @@ impl PatchedMpoPair {
             &center,
             &tree_right_input_options,
         )?;
-        #[cfg(feature = "patched-partitionedtt")]
-        anyhow::ensure!(
-            (tree_left.len(), tree_right.len()) == (tt_left.len(), tt_right.len()),
-            "TT and TreeTN patch counts differ"
-        );
         Ok(Self {
             x,
             z,
             global_left,
             global_right,
-            #[cfg(feature = "patched-partitionedtt")]
-            tt_left,
-            #[cfg(feature = "patched-partitionedtt")]
-            tt_right,
             tree_left,
             tree_right,
-            #[cfg(feature = "patched-partitionedtt")]
-            tt_options,
             tree_options,
             center,
             input_max_bond,
@@ -313,10 +253,6 @@ impl PatchedMpoPair {
     }
 
     /// Left and right input patch counts.
-    ///
-    /// Counted on the chain TreeTN patches, which the constructor asserts equal the
-    /// paused `partitionedtt` patches, so the numbers do not depend on which of the two
-    /// representations is built.
     pub fn input_patch_counts(&self) -> (usize, usize) {
         (self.tree_left.len(), self.tree_right.len())
     }
@@ -363,62 +299,6 @@ impl PatchedMpoPair {
     /// Convert a prepared global result to an MPO outside the timed region.
     pub fn finish_global_output(&self, output: &TensorTrain) -> anyhow::Result<MPO<f64>> {
         tensortrain_to_mpo(output, &self.x, &self.z)
-    }
-
-    /// Run one full-sweep fit through `tensor4all-partitionedtt`.
-    ///
-    /// Paused at this pin: tensor4all-rs#1005 removed that crate. See
-    /// <https://github.com/tensor4all/tensor4all-benchmark/issues/11>.
-    #[cfg(feature = "patched-partitionedtt")]
-    pub fn contract_fit_tt_partitioned(
-        &self,
-        rtol: f64,
-        output_max_bond: usize,
-    ) -> anyhow::Result<tt::PartitionedTT> {
-        let output_options = tt::PatchingOptions {
-            rtol,
-            max_bond_dim: Some(output_max_bond),
-            ..self.tt_options.clone()
-        };
-        let options = ContractOptions::fit()
-            .with_max_bond_dim(output_max_bond)
-            .with_svd_policy(itensor_cutoff_policy(rtol))
-            .with_nsweeps(1);
-        tt::contract_adaptive(&self.tt_left, &self.tt_right, &options, &output_options)
-            .map_err(Into::into)
-    }
-
-    /// Sum and convert a legacy partitioned result outside the timed region.
-    ///
-    /// Paused at this pin: tensor4all-rs#1005 removed that crate. See
-    /// <https://github.com/tensor4all/tensor4all-benchmark/issues/11>.
-    #[cfg(feature = "patched-partitionedtt")]
-    pub fn finish_tt_output(&self, output: tt::PartitionedTT) -> anyhow::Result<PatchedMpoOutput> {
-        let max_patch_bond = output
-            .values()
-            .map(|patch| patch.max_bond_dim())
-            .max()
-            .unwrap_or(0);
-        let mpo = tensortrain_to_mpo(&output.to_tensor_train()?, &self.x, &self.z)?;
-        Ok(PatchedMpoOutput {
-            mpo,
-            n_patches: output.len(),
-            max_patch_bond,
-        })
-    }
-
-    /// Run and convert one legacy partitioned fit contraction.
-    ///
-    /// Paused at this pin: tensor4all-rs#1005 removed that crate. See
-    /// <https://github.com/tensor4all/tensor4all-benchmark/issues/11>.
-    #[cfg(feature = "patched-partitionedtt")]
-    pub fn contract_fit_tt(
-        &self,
-        rtol: f64,
-        output_max_bond: usize,
-    ) -> anyhow::Result<PatchedMpoOutput> {
-        let output = self.contract_fit_tt_partitioned(rtol, output_max_bond)?;
-        self.finish_tt_output(output)
     }
 
     /// Run one full-sweep fit through `tensor4all-partitionedtreetn` on a chain.
@@ -476,3 +356,6 @@ impl PatchedMpoPair {
         self.finish_treetn_output(output)
     }
 }
+
+#[cfg(test)]
+mod tests;
